@@ -5,7 +5,7 @@ micropip#320–#324) is enough to plug in uv's resolver compiled to Emscripten. 
 
 ## Status of the micropip side
 
-The micropip changes this needs are on micropip main (not released yet):
+The micropip changes this needs are released in micropip 0.12.0:
 the resolver contract (#320), `FetchResponse.status` (#321), `LockedPackage.requires`
 (#322), `sources.ordered_sources()` (#323), downloading separated from resolving (#324),
 no duplicate selections (#326), `LockFile.__iter__` (#327, used for the lock file

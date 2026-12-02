@@ -10,9 +10,8 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.14"
 # Needs micropip's resolver contract (Client.resolver, ResolveRequest,
-# Resolution, sources.ordered_sources, LockFile.__iter__, ResolveRequest.installed),
-# which is on micropip main and not released yet.
-dependencies = ["micropip"]
+# Resolution, sources.ordered_sources, ResolveRequest.installed), added in 0.12.0.
+dependencies = ["micropip>=0.12.0"]
 
 [tool.setuptools]
 packages = ["micropip_uv_resolver"]

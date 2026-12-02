@@ -19,7 +19,7 @@ micropip's resolver keeps the newest starlette and warns.
 
 ## Requirements
 
-- **micropip main** (unreleased): needs the resolver contract (`Client.resolver`,
+- **micropip 0.12.0** or later: needs the resolver contract (`Client.resolver`,
   `ResolveRequest`, `Resolution`), `micropip.sources.ordered_sources()` and
   `ResolveRequest.installed`.
 - A runtime with **WebAssembly JSPI** (`WebAssembly.Suspending`): recent Chrome, Node.js 25+.
@@ -111,12 +111,12 @@ needs ~15 GB. To use an existing emsdk: `EMSDK_DIR=/path/to/emsdk ./scripts/buil
 ## Tests
 
 ```sh
-MICROPIP_DIR=/path/to/micropip ./scripts/build-wheels.sh   # micropip (main) + this package
+./scripts/build-wheels.sh      # micropip 0.12.0 (or MICROPIP_DIR=/path/to/micropip) + this package
 ./scripts/build-uv.sh
 ./scripts/get-pyodide.sh                                   # Pyodide 314 (npm package) into build/pyodide
 node tests/run.mjs                                         # or PYODIDE_DIR=/path/to/pyodide
 node tests/fetch-error.mjs                                 # the uv module alone
-uv run --python 3.14 --with pytest --with-editable /path/to/micropip pytest tests   # host tests
+uv run --python 3.14 --with pytest pytest tests   # host tests (micropip from PyPI)
 ```
 
 `tests/scenarios.py` resolves the same requirements with uv and with micropip's

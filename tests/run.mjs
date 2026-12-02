@@ -1,6 +1,6 @@
 // Run the scenarios in Pyodide (Node.js) with micropip + micropip-uv-resolver + uv.
 //
-//   MICROPIP_DIR=/path/to/micropip ./scripts/build-wheels.sh
+//   ./scripts/build-wheels.sh   # micropip from PyPI, or MICROPIP_DIR=/path/to/micropip
 //   ./scripts/build-uv.sh
 //   ./scripts/get-pyodide.sh
 //   node tests/run.mjs
