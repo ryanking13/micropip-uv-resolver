@@ -13,7 +13,11 @@ preferences) and `ResolveRequest.installed` (#328, used for installed packages).
 
 ## How it fits together
 
-- uv runs as a separate Emscripten module, loaded with `load_uv()` and passed to `UvResolver` as a setting (`Client(resolver=functools.partial(UvResolver, uv=uv))`, micropip#330).
+- uv's resolver is the extension module `micropip_uv_resolver._uv` (`uv/crates/uv-resolver-py`, PyO3 over `uv/crates/uv-resolver-core`), an Emscripten side module in the Pyodide wheel. It calls a Python `fetch(url, accept)`, which waits for micropip's async fetch with `pyodide.ffi.run_sync`: JSPI suspends the stack, including the side module's frames, and the lookahead's asyncio tasks run meanwhile. Use it with `Client(resolver=UvResolver)` (micropip#330).
+  - Built with pyodide-build (maturin) for Pyodide 314: Emscripten 5.0.3 and Pyodide's flags, but uv's Rust toolchain (1.98.1; uv's MSRV is 1.96, Pyodide's default is 1.93), and `--cfg=tokio_unstable` through `[tool.pyodide.build] rustflags` (pyodide-build's rustflags replace those of uv's `.cargo/config.toml`).
+  - `panic = "unwind"` for the extension (uv's release profile aborts): PyO3 raises a panic as `PanicException`, and the module keeps working. No JS exception goes through Rust frames on this path (a failed `run_sync` is a Python exception), so the problem of finding 5 doesn't apply.
+  - The crates are copied (rsync), not linked, into uv's workspace: maturin resolves links and would find a crate outside the workspace.
+  - The earlier JS module (`uv/crates/uv-resolver-wasm`, loaded with `load_uv()`) stays as the basis for a JS package, over the same core.
 - Changes to the uv-emscripten PoC for micropip (in `uv/crates/uv-resolver-wasm` and `uv/web/uv-resolver.mjs`, nothing in uv):
   - input: `index_url` (instead of hard-coded PyPI), `preferences`
   - output: the selected wheel's `url`, `filename`, `sha256`

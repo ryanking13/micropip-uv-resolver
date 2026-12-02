@@ -1,11 +1,11 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
 [project]
 name = "micropip-uv-resolver"
 version = "0.0.1"
-description = "Experimental micropip resolver backed by uv's resolver compiled to Emscripten"
+description = "Experimental micropip resolver backed by uv's resolver, for Pyodide"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.14"
@@ -13,8 +13,22 @@ requires-python = ">=3.14"
 # Resolution, sources.ordered_sources, ResolveRequest.installed), added in 0.12.0.
 dependencies = ["micropip>=0.12.0"]
 
-[tool.setuptools]
-packages = ["micropip_uv_resolver"]
+# The extension module micropip_uv_resolver._uv is uv/crates/uv-resolver-py, built
+# in uv's workspace (uv/uv-src, set up by uv/scripts/setup.sh). Build the wheel
+# for Pyodide with scripts/build-wheel.sh.
+[tool.maturin]
+manifest-path = "uv/uv-src/crates/uv-resolver-py/Cargo.toml"
+module-name = "micropip_uv_resolver._uv"
+python-packages = ["micropip_uv_resolver"]
+include = [{ path = "LICENSE", format = "sdist" }]
+
+[tool.pyodide.build]
+# Replaces the target rustflags of uv/uv-src/.cargo/config.toml: keep
+# tokio_unstable, which the emscripten tokio fork needs, and use Pyodide's
+# (legacy) wasm exception handling.
+rustflags = "-C link-arg=-sSIDE_MODULE=2 -C link-arg=-sWASM_BIGINT --cfg=tokio_unstable"
+# uv needs a newer Rust than Pyodide's default (uv/uv-src/rust-toolchain.toml).
+rust_toolchain = "1.98.1"
 
 [tool.ruff]
 line-length = 100

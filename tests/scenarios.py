@@ -1,6 +1,5 @@
 # ruff: noqa: F704  (top-level await: run with pyodide.runPythonAsync)
 # Scenarios comparing UvResolver with micropip's default resolver. Run with `node tests/run.mjs`.
-# UV_MODULE (path to uv-resolver.mjs) is set by run.mjs.
 #
 # UvResolver only uses package indexes (not the lock file), so the comparisons
 # resolve from PyPI only (index_urls=["PYPI"]) with both resolvers.
@@ -11,16 +10,16 @@ import time
 
 import micropip
 from micropip.sources import IndexSource
-from micropip_uv_resolver import Cache, UvResolver, is_supported, load_uv
+import micropip_uv_resolver
+from micropip_uv_resolver import Cache, UvResolver, is_supported
 
-uv_module = await load_uv(UV_MODULE)  # noqa: F821
-assert is_supported(uv_module), "the uv module didn't load, or JSPI is unavailable"
+assert is_supported(), "JSPI is unavailable"
 
 PYPI = {"index_urls": ["PYPI"]}
 
 
 def UvClient():
-    return micropip.Client(resolver=functools.partial(UvResolver, uv=uv_module))
+    return micropip.Client(resolver=UvResolver)
 
 
 DefaultClient = micropip.Client
@@ -106,7 +105,7 @@ class RecordingLayer(type(micropip.default_client.compat_layer)):
 print("\n=== index without PEP 658 metadata: ['requests']")
 layer = RecordingLayer()
 # No cache: the wheels' metadata is cached from the resolutions above
-client = micropip.Client(layer, resolver=functools.partial(UvResolver, uv=uv_module, cache=None))
+client = micropip.Client(layer, resolver=functools.partial(UvResolver, cache=None))
 no_metadata = [NoMetadataSource("PYPI")]
 resolution = await client.resolve(["requests"], index_urls=no_metadata)
 uv_pypi = await UvClient().resolve(["requests"], **PYPI)
@@ -126,9 +125,7 @@ cache = Cache()
 timings = []
 for attempt in range(2):
     layer = RecordingLayer()
-    client = micropip.Client(
-        layer, resolver=functools.partial(UvResolver, uv=uv_module, cache=cache)
-    )
+    client = micropip.Client(layer, resolver=functools.partial(UvResolver, cache=cache))
     start = time.perf_counter()
     resolution = await client.resolve(["fastapi"], **PYPI)
     timings.append(time.perf_counter() - start)
@@ -176,11 +173,29 @@ resolution = await client.resolve(["urllib3<2"], reinstall=True, **PYPI)
 assert [w.version.major for w in resolution.wheels if w.name == "urllib3"] == [1]
 print("  urllib3<2, reinstall=True ->", summary(resolution))
 
-# 10. Fallback to micropip's resolver when the uv module isn't available
+# 10. Fallback to micropip's resolver without JSPI (simulated)
 print("\n=== fallback")
-assert not is_supported(None)
-resolution = await micropip.Client(resolver=UvResolver).resolve(["httpx"], **PYPI)
+micropip_uv_resolver.is_supported = lambda: False
+try:
+    resolution = await UvClient().resolve(["httpx"], **PYPI)
+finally:
+    micropip_uv_resolver.is_supported = is_supported
 assert "httpx" in names(resolution)
-print("  without the uv module -> micropip's resolver:", ", ".join(summary(resolution)))
+print("  without JSPI -> micropip's resolver:", ", ".join(summary(resolution)))
+
+# 11. A panic in uv is an exception (the extension unwinds), and uv still works after it
+print("\n=== panic")
+from micropip_uv_resolver import _uv  # noqa: E402
+
+try:
+    _uv._panic_for_tests()
+except BaseException as e:  # noqa: BLE001  (pyo3_runtime.PanicException is a BaseException)
+    assert type(e).__name__ == "PanicException", repr(e)
+    print("  raised", type(e).__name__)
+else:
+    raise AssertionError("expected a PanicException")
+resolution = await UvClient().resolve(["six"], **PYPI)
+assert names(resolution) == {"six"}, names(resolution)
+print("  and resolves afterwards:", ", ".join(summary(resolution)))
 
 print("\nAll scenarios passed")

@@ -1,7 +1,6 @@
-// Run the scenarios in Pyodide (Node.js) with micropip + micropip-uv-resolver + uv.
+// Run the scenarios in Pyodide (Node.js) with micropip + micropip-uv-resolver.
 //
 //   ./scripts/build-wheels.sh   # micropip from PyPI, or MICROPIP_DIR=/path/to/micropip
-//   ./scripts/build-uv.sh
 //   ./scripts/get-pyodide.sh
 //   node tests/run.mjs
 //
@@ -14,7 +13,6 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pyodideDir = process.env.PYODIDE_DIR ?? join(root, "build", "pyodide");
 const wheelDir = join(root, "dist", "wheels");
-const uvModule = join(root, "dist", "uv", "uv-resolver.mjs");
 
 const { loadPyodide } = await import(join(pyodideDir, "pyodide.mjs"));
 // The npm package doesn't contain the lock file packages: load them from the CDN.
@@ -43,6 +41,5 @@ if (!micropipWheel || !pluginWheel) {
 await pyodide.loadPackage(join(wheelDir, micropipWheel));
 await pyodide.loadPackage(join(wheelDir, pluginWheel));
 
-pyodide.globals.set("UV_MODULE", uvModule);
 const script = readFileSync(join(root, "tests", process.argv[2] ?? "scenarios.py"), "utf8");
 await pyodide.runPythonAsync(script);

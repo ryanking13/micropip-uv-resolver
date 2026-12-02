@@ -1,7 +1,21 @@
-# uv's resolver in the browser
+# uv's resolver with host-provided I/O
 
-Compiles [uv](https://github.com/astral-sh/uv)'s dependency resolver to `wasm32-unknown-emscripten`.
-`micropip_uv_resolver` uses it through `web/uv-resolver.mjs`.
+Compiles [uv](https://github.com/astral-sh/uv)'s dependency resolver for hosts that do
+the fetching themselves, mainly `wasm32-unknown-emscripten`:
+
+- `crates/uv-resolver-core`: `resolve(request, fetch)`, where `fetch` is a synchronous
+  [`Fetch`] trait the host implements (index pages as PEP 691 JSON, wheel metadata as
+  PEP 658). No Emscripten or Python in it.
+- `crates/uv-resolver-py`: the Python extension module `micropip_uv_resolver._uv`
+  (PyO3): `resolve(request_json, fetch)` with a Python callable. In Pyodide it is an
+  Emscripten side module, and `fetch` can wait with `pyodide.ffi.run_sync`; natively,
+  any blocking fetch works. Built by `../scripts/build-wheel.sh`.
+- `crates/uv-resolver-wasm`: a standalone Emscripten program for JS
+  (`web/uv-resolver.mjs`), fetching through a JSPI import (`fetch.js`). Built by
+  `scripts/build.sh`; the basis for a JS package.
+
+`scripts/setup.sh` copies `crates/*` into uv's workspace (`uv-src/crates`): edit them
+here, not in `uv-src`.
 
 This directory started as the [uv-emscripten](https://github.com/ryanking13/uv-emscripten)
 proof of concept (commit `41b63b5`) and is now maintained here. Compared to the PoC, the
@@ -9,15 +23,16 @@ resolver takes an index URL and preferences, returns the selected wheel (`url`,
 `filename`, `sha256`), and routes fetches through a host hook (`globalThis.__uvFetch`)
 that never throws into wasm.
 
-The commands below run from this directory; `../scripts/build-uv.sh` runs setup and build
-and copies the result to `../dist/uv/`.
+The commands below are for the JS module and run from this directory;
+`../scripts/build-uv.sh` runs setup and build and copies the result to `../dist/uv/`.
 
 ## How it works
 
 ```
 JS  resolve({ requirements, pythonVersion, pythonPlatform })
  └─ uv_resolve(json)                      C ABI export, JSPI (returns a Promise to JS)
-     └─ uv_resolver::Resolver::new_custom_io(.., WasmResolverProvider, ..)
+     └─ uv_resolver_core::resolve(.., JsFetch)
+         └─ uv_resolver::Resolver::new_custom_io(.., HostResolverProvider, ..)
          ├─ get_package_versions  ─┐
          └─ get_wheel_metadata    ─┴─ uv_js_fetch(url)     JSPI import: suspends the wasm stack
                                         └─ fetch()  https://pypi.org/simple/<pkg>/ (PEP 691 JSON)
@@ -31,7 +46,9 @@ JS  resolve({ requirements, pythonVersion, pythonPlatform })
 ## Repository layout
 
 ```
-crates/uv-resolver-wasm/   The wasm entry crate: provider, C ABI, JSPI fetch bridge (fetch.js), link flags (build.rs)
+crates/uv-resolver-core/   The resolver provider and uv setup, over a host Fetch trait
+crates/uv-resolver-py/     The Python extension module (PyO3)
+crates/uv-resolver-wasm/   The JS module: C ABI, JSPI fetch bridge (fetch.js), link flags (build.rs)
 patches/uv.patch           Changes to uv
 patches/vendor/*.diff      Changes made to the vendored crates
 vendor/                    crates with small emscripten fixes

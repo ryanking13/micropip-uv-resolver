@@ -1,36 +1,34 @@
 """
-A micropip resolver backed by uv's resolver, compiled to Emscripten.
+A micropip resolver backed by uv's resolver, for Pyodide.
 
 Experimental. See README.md.
 
 Usage, in Pyodide::
 
-    import functools
-
     import micropip
-    from micropip_uv_resolver import UvResolver, load_uv
+    from micropip_uv_resolver import UvResolver
 
-    uv = await load_uv("https://example.com/uv/uv-resolver.mjs")
-    micropip.default_client.resolver = functools.partial(UvResolver, uv=uv)
+    micropip.default_client.resolver = UvResolver
     await micropip.install("fastapi")
 
 How it fits together:
 
-- uv runs as a separate Emscripten module, built from ``uv/`` in this
-  repository. It is loaded with :func:`load_uv` and passed to
-  :class:`UvResolver` as its ``uv`` setting.
-- uv's index requests go to ``micropip://project/<name>/``. They are answered,
-  through ``globalThis.__uvFetch``, with a PEP 691 page built from
-  ``micropip.sources.ordered_sources()``, so index URLs and Source plugins
-  work. Every other request (PEP 658 metadata) goes through the compatibility
-  layer, so custom layers and credentials apply.
+- uv's resolver is the extension module ``micropip_uv_resolver._uv``, built
+  from ``uv/`` in this repository (an Emscripten side module, like any Pyodide
+  extension). It calls back into Python to fetch, and the callback waits for
+  micropip's async fetches with ``pyodide.ffi.run_sync`` (JSPI), so other
+  asyncio tasks keep running meanwhile.
+- uv's index requests go to ``micropip://project/<name>/``. They are answered
+  with a PEP 691 page built from ``micropip.sources.ordered_sources()``, so
+  index URLs and Source plugins work. Every other request (PEP 658 metadata)
+  goes through the compatibility layer, so custom layers and credentials apply.
 - The lock file (``"PYODIDE"`` in the index URLs) is not used: packages come
   only from the package indexes. If the index URLs have no package index, it
   resolves with micropip's resolver.
 - Installed packages (``ResolveRequest.installed``) are passed as preferences,
   and packages whose installed version is resolved are skipped.
-- Requirements uv can't handle yet (direct URLs, ``emfs:``, ``file:``) and
-  runtimes without the uv module or JSPI fall back to micropip's resolver.
+- Requirements uv can't handle yet (direct URLs, ``emfs:``, ``file:``), and
+  runtimes that can't suspend for a fetch (no JSPI), use micropip's resolver.
 """
 
 import json
@@ -53,33 +51,21 @@ from micropip._vendored.packaging.src.packaging.requirements import Requirement
 from micropip._vendored.packaging.src.packaging.utils import canonicalize_name
 from micropip._vendored.packaging.src.packaging.version import Version
 
-__all__ = ["Cache", "UvResolver", "is_supported", "load_uv"]
+__all__ = ["Cache", "UvResolver", "is_supported"]
 
 PROJECT_PREFIX = "micropip://project"
 
 
-def is_supported(uv: Any | None) -> bool:
-    """Whether ``uv`` (from :func:`load_uv`) is usable: loaded, and the runtime supports JSPI."""
-    return uv is not None and bool(uv.isSupported())
-
-
-async def load_uv(url: str) -> Any:
+def is_supported() -> bool:
     """
-    Load the uv module (``uv-resolver.mjs``) from ``url`` and return it, to pass
-    to :class:`UvResolver` as ``uv``. The wasm module is downloaded and
-    instantiated here, so that the first resolution doesn't wait for it.
-
-    In Node.js, ``url`` can be a file path.
+    Whether UvResolver can resolve with uv here: in Pyodide, where the fetch
+    callback can wait for an async fetch (``pyodide.ffi.can_run_sync``, JSPI).
     """
-    from js import Function
-
-    # A dynamic import() through a JS function, since Python can't call import()
-    importer = Function("url", "return import(url)")
-    uv = await importer(url)
-    if uv.isSupported():
-        # Compile and instantiate the wasm now, not in the first resolution
-        await uv.init()
-    return uv
+    try:
+        from pyodide.ffi import can_run_sync
+    except ImportError:
+        return False
+    return can_run_sync()
 
 
 def _abi_version() -> str:
@@ -117,23 +103,15 @@ def _cache_key(source: Any) -> Any:
     return (type(source), source)
 
 
-def _to_js(obj: Any) -> Any:
-    from js import Object
-    from pyodide.ffi import to_js
-
-    return to_js(obj, dict_converter=Object.fromEntries)
-
-
 class UvResolver(Resolver):
     """
     A :class:`micropip.resolver.Resolver` that resolves with uv.
 
-    Pass the uv module (from :func:`load_uv`) as ``uv``, through
-    ``functools.partial`` since micropip creates a resolver for each request::
+    Use it as the resolver of a client::
 
-        client = micropip.Client(resolver=functools.partial(UvResolver, uv=uv))
+        client = micropip.Client(resolver=UvResolver)
 
-    Without ``uv`` (or without JSPI), it resolves with micropip's resolver.
+    Without JSPI (see :func:`is_supported`), it resolves with micropip's resolver.
 
     Project pages and wheel metadata are kept across resolutions in ``cache``
     (a :class:`Cache`, by default one shared by all UvResolvers), so that the
@@ -145,11 +123,9 @@ class UvResolver(Resolver):
         compat_layer: CompatibilityLayer,
         request: ResolveRequest | None = None,
         *,
-        uv: Any | None = None,
         cache: Cache | None = DEFAULT_CACHE,
     ) -> None:
         super().__init__(compat_layer, request)
-        self.uv = uv
         self.cache = cache
         # Wheels whose index doesn't serve their metadata (PEP 658): URL -> size
         self._without_metadata: dict[str, int | None] = {}
@@ -159,14 +135,13 @@ class UvResolver(Resolver):
     async def resolve(self) -> Resolution:
         requirements = self.request.requirements
         if (
-            not is_supported(self.uv)
+            not is_supported()
             or any(_is_url_requirement(r) for r in requirements)
             or not self._index_groups()
         ):
             return await super().resolve()
 
-        from js import globalThis
-        from pyodide.ffi import create_proxy
+        from . import _uv
 
         installed = {} if self.request.reinstall else self._installed()
         self._lookahead = Lookahead(
@@ -177,27 +152,28 @@ class UvResolver(Resolver):
         )
         self._lookahead.start(list(requirements))
 
-        handler = create_proxy(self._uv_fetch)
-        # setattr: `globalThis.__uvFetch` would be name-mangled inside the class
-        setattr(globalThis, "__uvFetch", handler)
+        request = json.dumps(
+            {
+                "requirements": list(requirements),
+                "python_version": _python_version(),
+                "python_platform": _python_platform(),
+                "index_url": PROJECT_PREFIX,
+                "preferences": self._installed_preferences(),
+            }
+        )
         try:
-            output = await self.uv.resolve(
-                _to_js(
-                    {
-                        "requirements": list(requirements),
-                        "pythonVersion": _python_version(),
-                        "pythonPlatform": _python_platform(),
-                        "indexUrl": PROJECT_PREFIX,
-                        "preferences": self._installed_preferences(),
-                    }
-                )
-            )
+            # Blocks until uv is done; each fetch suspends the stack (JSPI)
+            # while micropip fetches, and the lookahead's tasks run meanwhile.
+            output = _uv.resolve(request, self._fetch_sync)
+        except BaseException as e:
+            # A panic in uv: pyo3_runtime.PanicException, a BaseException
+            if type(e).__name__ != "PanicException":
+                raise
+            raise RuntimeError(f"uv's resolver failed: {e}") from e
         finally:
-            delattr(globalThis, "__uvFetch")
-            handler.destroy()
             self._lookahead.cancel()
 
-        result = output.to_py()
+        result = json.loads(output)
         if not result["ok"]:
             raise ValueError(result["error"])
         return self._to_resolution(result)
@@ -276,25 +252,30 @@ class UvResolver(Resolver):
 
     # -- uv's requests -----------------------------------------------------------
 
-    async def _uv_fetch(self, url: str, accept: str) -> Any:
-        # Never raise: report failures as a failed fetch, like fetch.js does
-        # for JS exceptions, so that uv gets a normal result.
+    def _fetch_sync(self, url: str, accept: str) -> tuple[int, bytes]:
+        """uv's fetch callback: waits for :meth:`_uv_fetch` (suspending with JSPI)."""
+        from pyodide.ffi import run_sync
+
+        return run_sync(self._uv_fetch(url, accept))
+
+    async def _uv_fetch(self, url: str, accept: str) -> tuple[int, bytes]:
+        # Never raise: report failures as a failed fetch, so that uv gets a
+        # normal result.
         try:
             if url.startswith(PROJECT_PREFIX + "/"):
                 name = url[len(PROJECT_PREFIX) + 1 :].strip("/")
                 page = await self._lookahead.page(name)
                 if page is None:
-                    return _to_js({"status": 404, "body": b""})
-                return _to_js({"status": 200, "body": json.dumps(page).encode()})
+                    return 404, b""
+                return 200, json.dumps(page).encode()
 
             if url.endswith(".metadata"):
-                metadata = await self._lookahead.metadata(url.removesuffix(".metadata"))
-                return _to_js({"status": 200, "body": metadata})
+                return 200, await self._lookahead.metadata(url.removesuffix(".metadata"))
 
             response = await self.fetch(url, {"accept": accept})
-            return _to_js({"status": response.status, "body": response.content})
+            return response.status, response.content
         except Exception:
-            return _to_js({"status": 404, "body": b""})
+            return 404, b""
 
     async def _fetch_metadata(self, wheel_url: str) -> bytes:
         """The metadata of the wheel at ``wheel_url``: from the index (PEP 658), or read from the wheel."""
